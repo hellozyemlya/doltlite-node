@@ -10,7 +10,8 @@ jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)
 
 mkdir -p "$root/amalgamation/cli-build" "$root/prebuilds/$target"
 cd "$root/amalgamation/cli-build"
-"$source_dir/configure"
+# No readline: the CLI must run where only libc and zlib are installed.
+"$source_dir/configure" --disable-readline
 
 if [[ "$executable" == *.exe ]]; then
   make -j"$jobs" DOLTLITE_VERSION="$version" "T.link=\$(T.cc.sqlite) -static" "$executable"
