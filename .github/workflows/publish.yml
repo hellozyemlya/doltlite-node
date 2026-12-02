@@ -179,20 +179,47 @@ jobs:
         run: npm run test:package -- "$PWD"/dist/*.tgz --source
 
   publish:
-    name: Release tested tarball on GitHub
+    name: Publish tested tarball to GitHub Packages
     needs: [verify, source-fallback]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+      packages: write
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@hellozyemlya"
 
       - uses: actions/download-artifact@v4
         with:
           name: npm-candidate
           path: dist/
+
+      - name: Publish to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tarballs=("$PWD"/dist/*.tgz)
+          test "${#tarballs[@]}" -eq 1
+          tarball="${tarballs[0]}"
+          version=$(node -p 'require("./package.json").version')
+          spec="$(node -p 'require("./package.json").name')@$version"
+          expected=$(node -e 'const fs=require("node:fs"), crypto=require("node:crypto"); console.log("sha512-"+crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$tarball")
+          if ! npm publish "$tarball"; then
+            test "$(npm view "$spec" dist.integrity)" = "$expected"
+          fi
+          echo "PACKAGE_SPEC=$spec" >> "$GITHUB_ENV"
+
+      - name: Install the published package and run a fresh consumer
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run test:package -- "$PACKAGE_SPEC"
 
       - uses: actions/download-artifact@v4
         with:
@@ -222,4 +249,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" release-assets/* \
             --repo "$GITHUB_REPOSITORY" --prerelease \
             --title "$GITHUB_REF_NAME" \
-            --notes "Install with: npm install https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$(basename dist/*.tgz)"
+            --notes "Published to GitHub Packages as $PACKAGE_SPEC."

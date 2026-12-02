@@ -23,10 +23,10 @@ function loadAddon() {
   }
 
   throw new Error(
-    `@dolthub/doltlite: no native binary found for ${platform}-${arch}.\n` +
+    `@hellozyemlya/doltlite: no native binary found for ${platform}-${arch}.\n` +
     (errors.length ? `Tried:\n${errors.join("\n")}\n` : "") +
     `Run \`npm install\` to build from source, or file an issue at ` +
-    `https://github.com/dolthub/doltlite-node/issues`
+    `https://github.com/hellozyemlya/doltlite-node/issues`
   )
 }
 
@@ -41,9 +41,9 @@ function binPath() {
   const candidate = path.join(__dirname, "prebuilds", `${platform}-${arch}`, `doltlite${ext}`)
   if (!fs.existsSync(candidate)) {
     throw new Error(
-      `@dolthub/doltlite: no doltlite CLI binary bundled for ${platform}-${arch}.\n` +
+      `@hellozyemlya/doltlite: no doltlite CLI binary bundled for ${platform}-${arch}.\n` +
       `Expected at ${candidate}. File an issue at ` +
-      `https://github.com/dolthub/doltlite-node/issues`
+      `https://github.com/hellozyemlya/doltlite-node/issues`
     )
   }
   return candidate
