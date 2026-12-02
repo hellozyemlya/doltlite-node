@@ -1,8 +1,12 @@
 {
   "name": "@dolthub/doltlite",
-  "version": "0.51.17",
+  "version": "0.51.17-srd.1",
   "description": "Node.js bindings for DoltLite — a SQLite fork with Git-style version control",
   "license": "Apache-2.0",
+  "doltliteSource": {
+    "repo": "hellozyemlya/doltlite",
+    "tag": "srd-v0.51.17-srd.1"
+  },
   "main": "index.js",
   "types": "index.d.ts",
   "type": "commonjs",
@@ -50,10 +54,10 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/dolthub/doltlite-node.git"
+    "url": "https://github.com/hellozyemlya/doltlite-node.git"
   },
   "bugs": {
-    "url": "https://github.com/dolthub/doltlite-node/issues"
+    "url": "https://github.com/hellozyemlya/doltlite-node/issues"
   },
-  "homepage": "https://github.com/dolthub/doltlite-node#readme"
+  "homepage": "https://github.com/hellozyemlya/doltlite-node#readme"
 }

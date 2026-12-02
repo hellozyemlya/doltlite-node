@@ -17,6 +17,9 @@ const { execFileSync } = require("child_process")
 
 const pkg     = require("../package.json")
 const version = pkg.version
+// A fork names the repository and tag its engine source is released under.
+const sourceRepo = pkg.doltliteSource?.repo || "dolthub/doltlite"
+const sourceTag  = pkg.doltliteSource?.tag || `v${version}`
 
 const root      = path.join(__dirname, "..")
 const amalgDir  = path.join(root, "amalgamation")
@@ -55,7 +58,7 @@ function download(url, dest, cb) {
 function fetchSource(cb) {
   if (sourceReady()) return cb()
 
-  const tarballUrl = `https://github.com/dolthub/doltlite/releases/download/v${version}/doltlite-autoconf-${version}.tar.gz`
+  const tarballUrl = `https://github.com/${sourceRepo}/releases/download/${sourceTag}/doltlite-autoconf-${version}.tar.gz`
   const tarballPath = path.join(__dirname, `../doltlite-autoconf-${version}.tar.gz`)
   console.log(`Downloading doltlite source v${version}...`)
 
@@ -103,7 +106,7 @@ function fetchCli(cb) {
   if (fs.existsSync(binPath)) return cb()
   fs.mkdirSync(prebuildDir, { recursive: true })
 
-  const url = `https://github.com/dolthub/doltlite/releases/download/v${version}/doltlite-tools-${meta.upstream}-${version}.zip`
+  const url = `https://github.com/${sourceRepo}/releases/download/${sourceTag}/doltlite-tools-${meta.upstream}-${version}.zip`
   const zipPath = path.join(__dirname, `../doltlite-tools-${meta.upstream}-${version}.zip`)
   console.log(`Downloading doltlite CLI v${version} for ${key}...`)
   download(url, zipPath, (err) => {

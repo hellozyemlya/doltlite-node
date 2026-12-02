@@ -179,7 +179,7 @@ jobs:
         run: npm run test:package -- "$PWD"/dist/*.tgz --source
 
   publish:
-    name: Publish tested tarball
+    name: Release tested tarball on GitHub
     needs: [verify, source-fallback]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
@@ -189,52 +189,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
-          scope: "@dolthub"
-
       - uses: actions/download-artifact@v4
         with:
           name: npm-candidate
           path: dist/
-
-      - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          tarballs=("$PWD"/dist/*.tgz)
-          test "${#tarballs[@]}" -eq 1
-          tarball="${tarballs[0]}"
-          version=$(node -p 'require("./package.json").version')
-          spec="@dolthub/doltlite@$version"
-          expected=$(node -e 'const fs=require("node:fs"), crypto=require("node:crypto"); console.log("sha512-"+crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$tarball")
-          if ! npm publish "$tarball" --access public; then
-            test "$(npm view "$spec" dist.integrity)" = "$expected"
-          fi
-          echo "TARBALL_INTEGRITY=$expected" >> "$GITHUB_ENV"
-          echo "PACKAGE_SPEC=$spec" >> "$GITHUB_ENV"
-
-      - name: Verify the public package and run a fresh consumer
-        env:
-          npm_config_fetch_retries: "0"
-          npm_config_fetch_timeout: "60000"
-        run: |
-          deadline=$((SECONDS + 600))
-          while (( SECONDS < deadline )); do
-            integrity=$(npm view "$PACKAGE_SPEC" dist.integrity --prefer-online 2>/dev/null || true)
-            if [[ -n "$integrity" ]]; then
-              test "$integrity" = "$TARBALL_INTEGRITY"
-              if npm cache add "$PACKAGE_SPEC" --prefer-online; then
-                npm run test:package -- "$PACKAGE_SPEC"
-                exit 0
-              fi
-            fi
-            sleep 5
-          done
-          echo "::error::$PACKAGE_SPEC did not become downloadable from npm"
-          exit 1
 
       - uses: actions/download-artifact@v4
         with:
@@ -245,6 +203,7 @@ jobs:
       - name: Stage release assets
         run: |
           mkdir -p release-assets
+          cp dist/*.tgz release-assets/
           for dir in prebuilds/*/; do
             platform=$(basename "$dir")
             cp "${dir}doltlite.node" "release-assets/doltlite-${platform}.node"
@@ -256,8 +215,11 @@ jobs:
             fi
           done
 
-      - name: Create GitHub Release and attach prebuilds
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/*
-          generate_release_notes: true
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release-assets/* \
+            --repo "$GITHUB_REPOSITORY" --prerelease \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Install with: npm install https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$(basename dist/*.tgz)"

@@ -2,6 +2,9 @@
 #include "statement.h"
 #include "util.h"
 #include <vector>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 #include <string>
 
 static std::string SqliteOpenPath(const std::string& path) {
@@ -253,7 +256,11 @@ void DestroyUserFunction(void* p) {
 }
 
 int CheckInterruptFlag(void* p) {
+#ifdef _MSC_VER
+  return _InterlockedOr(static_cast<volatile long*>(p), 0) != 0;
+#else
   return __atomic_load_n(static_cast<int32_t*>(p), __ATOMIC_RELAXED) != 0;
+#endif
 }
 
 }  // namespace
