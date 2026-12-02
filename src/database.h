@@ -45,6 +45,8 @@ private:
   Napi::Value IsTransactionGetter(const Napi::CallbackInfo& info);
   Napi::Value Location(const Napi::CallbackInfo& info);
   Napi::Value CreateFunction(const Napi::CallbackInfo& info);
+  Napi::Value SetInterruptFlag(const Napi::CallbackInfo& info);
+  Napi::ObjectReference interruptFlag_;
 
   // Dolt version-control helpers (thin SQL wrappers)
   Napi::Value DoltCommit(const Napi::CallbackInfo& info);

@@ -81,6 +81,17 @@ export interface DoltTagInfo {
   message: string
 }
 
+export interface FunctionOptions {
+  /** The result depends only on the arguments (`SQLITE_DETERMINISTIC`). */
+  deterministic?: boolean
+  /** Callable only from top-level SQL, not from views, triggers or schema (`SQLITE_DIRECTONLY`). */
+  directOnly?: boolean
+  /** Any number of arguments; otherwise exactly `fn.length`. */
+  varargs?: boolean
+  /** Integer arguments arrive as BigInt. */
+  useBigIntArguments?: boolean
+}
+
 export interface DatabaseSyncOptions {
   /** Open the database immediately (default: true). */
   open?: boolean
@@ -128,8 +139,18 @@ export class DatabaseSync {
   open(path: string): void
   /** Return the filesystem path of the database, or null for :memory:. */
   location(): string | null
-  /** Register a user-defined scalar SQL function. */
-  createFunction(name: string, fn: (...args: unknown[]) => unknown): void
+  /** Register a user-defined scalar SQL function. Same as `function(name, fn)`. */
+  createFunction(name: string, fn: (...args: any[]) => unknown): void
+  /** Register a user-defined scalar SQL function, as `node:sqlite`'s `function`. */
+  function(name: string, fn: (...args: any[]) => unknown): void
+  function(name: string, options: FunctionOptions, fn: (...args: any[]) => unknown): void
+  /**
+   * Stop running statements with `SQLITE_INTERRUPT` once `flag[0]` is non-zero, checked
+   * in C every `everyOps` virtual-machine steps (default 1000). The array may be backed
+   * by a `SharedArrayBuffer` that another thread sets with `Atomics.store`; clear it
+   * before the next statement. `null` removes the flag.
+   */
+  setInterruptFlag(flag: Int32Array | null, everyOps?: number): void
 
   /** True if the database connection is open. */
   readonly isOpen: boolean

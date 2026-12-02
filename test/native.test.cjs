@@ -163,3 +163,93 @@ test("includes vec1 and SQLite math functions and accepts typed array BLOBs", ()
     db.close()
   }
 })
+
+test("function registers JavaScript scalar functions, as node:sqlite does", () => {
+  const db = new DatabaseSync(":memory:")
+  try {
+    db.function("add2", (a, b) => a + b)
+    db.function("re", { deterministic: true }, (pattern, value) =>
+      value === null ? null : new RegExp(pattern).test(value) ? 1 : 0)
+    db.function("lower_u", value => (value === null ? null : String(value).toLowerCase()))
+    db.function("count_args", { varargs: true }, (...args) => args.length)
+    db.function("echo", v => v)
+    db.function("big", { useBigIntArguments: true }, v => typeof v)
+    db.createFunction("legacy", () => "yes")
+    assert.equal(db.prepare("SELECT add2(2, 3) AS v").get().v, 5)
+    assert.equal(db.prepare("SELECT re('^a.c$', 'abc') AS v").get().v, 1)
+    assert.equal(db.prepare("SELECT re('^a.c$', NULL) AS v").get().v, null)
+    assert.equal(db.prepare("SELECT lower_u('ÄÖÜ ΣΑΣ') AS v").get().v, "äöü σας")
+    assert.equal(db.prepare("SELECT count_args(1, 'x', NULL, 4.5) AS v").get().v, 4)
+    assert.equal(db.prepare("SELECT typeof(echo(1.5)) AS t, typeof(echo(2)) AS i").get().t, "real")
+    assert.equal(db.prepare("SELECT typeof(echo(2)) AS i").get().i, "integer")
+    assert.deepEqual([...db.prepare("SELECT echo(x'0102') AS v").get().v], [1, 2])
+    assert.equal(db.prepare("SELECT big(7) AS v").get().v, "bigint")
+    assert.equal(db.prepare("SELECT legacy() AS v").get().v, "yes")
+    assert.throws(() => db.prepare("SELECT add2(1) AS v"), /wrong number of arguments/)
+  } finally {
+    db.close()
+  }
+})
+
+test("an error a function throws fails the statement with its message", () => {
+  const db = new DatabaseSync(":memory:")
+  try {
+    db.function("boom", () => { throw new Error("srd: cancelled") })
+    db.exec("CREATE TABLE t(x); INSERT INTO t VALUES (1), (2)")
+    assert.throws(() => db.prepare("SELECT x FROM t WHERE boom() = 1").all(), /srd: cancelled/)
+    assert.equal(db.prepare("SELECT count(*) AS n FROM t").get().n, 2)
+  } finally {
+    db.close()
+  }
+})
+
+test("setInterruptFlag stops a running statement from another thread", async () => {
+  const { Worker } = require("node:worker_threads")
+  const flag = new Int32Array(new SharedArrayBuffer(4))
+  const source = `
+    const { parentPort, workerData } = require("node:worker_threads")
+    const { DatabaseSync } = require(workerData.pkg)
+    const db = new DatabaseSync(":memory:")
+    db.setInterruptFlag(workerData.flag)
+    parentPort.postMessage("start")
+    const started = Date.now()
+    try {
+      db.prepare("WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c) SELECT count(*) FROM c").get()
+      parentPort.postMessage({ finished: true })
+    } catch (e) {
+      Atomics.store(workerData.flag, 0, 0)
+      const after = db.prepare("SELECT 41 + 1 AS v").get().v
+      parentPort.postMessage({ message: e.message, errcode: e.errcode, ms: Date.now() - started, after })
+    }
+  `
+  const pkg = require.resolve(process.env.DOLTLITE_TEST_PACKAGE || "../index")
+  const worker = new Worker(source, { eval: true, workerData: { flag, pkg } })
+  const result = await new Promise((resolve, reject) => {
+    worker.on("message", m => {
+      if (m === "start") setTimeout(() => Atomics.store(flag, 0, 1), 100)
+      else resolve(m)
+    })
+    worker.on("error", reject)
+  })
+  await worker.terminate()
+  assert.equal(result.finished, undefined)
+  assert.match(result.message, /interrupt/)
+  assert.equal(result.errcode, 9)
+  assert.ok(result.ms < 5000, `stopped after ${result.ms} ms`)
+  assert.equal(result.after, 42)
+})
+
+test("setInterruptFlag(null) removes the flag", () => {
+  const db = new DatabaseSync(":memory:")
+  try {
+    const flag = new Int32Array(1)
+    flag[0] = 1
+    db.setInterruptFlag(flag)
+    assert.throws(() => db.prepare("WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 100000) SELECT count(*) AS n FROM c").get(), /interrupt/)
+    db.setInterruptFlag(null)
+    assert.equal(db.prepare("WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 100000) SELECT count(*) AS n FROM c").get().n, 100000)
+    assert.throws(() => db.setInterruptFlag(new Uint8Array(4)), /Int32Array/)
+  } finally {
+    db.close()
+  }
+})

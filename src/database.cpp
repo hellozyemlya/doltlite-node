@@ -154,17 +154,169 @@ Napi::Value Database::Location(const Napi::CallbackInfo& info) {
   return Napi::String::New(env, loc);
 }
 
+namespace {
+
+struct UserFunction {
+  Napi::Env env;
+  Napi::FunctionReference fn;
+  bool bigIntArgs;
+};
+
+Napi::Value ArgToNapi(Napi::Env env, sqlite3_value* v, bool bigInts) {
+  switch (sqlite3_value_type(v)) {
+    case SQLITE_INTEGER: {
+      sqlite3_int64 i = sqlite3_value_int64(v);
+      if (bigInts) return Napi::BigInt::New(env, (int64_t)i);
+      return Napi::Number::New(env, (double)i);
+    }
+    case SQLITE_FLOAT:
+      return Napi::Number::New(env, sqlite3_value_double(v));
+    case SQLITE_TEXT:
+      return Napi::String::New(env, (const char*)sqlite3_value_text(v),
+                               (size_t)sqlite3_value_bytes(v));
+    case SQLITE_BLOB: {
+      const void* data = sqlite3_value_blob(v);
+      int n = sqlite3_value_bytes(v);
+      return Napi::Buffer<uint8_t>::Copy(env, (const uint8_t*)data, (size_t)n);
+    }
+    default:
+      return env.Null();
+  }
+}
+
+void ResultFromNapi(sqlite3_context* ctx, Napi::Value r) {
+  if (r.IsNull() || r.IsUndefined()) {
+    sqlite3_result_null(ctx);
+  } else if (r.IsBoolean()) {
+    sqlite3_result_int(ctx, r.As<Napi::Boolean>().Value() ? 1 : 0);
+  } else if (r.IsNumber()) {
+    double d = r.As<Napi::Number>().DoubleValue();
+    if (d >= -9007199254740991.0 && d <= 9007199254740991.0 && (double)(int64_t)d == d) {
+      sqlite3_result_int64(ctx, (sqlite3_int64)d);
+    } else {
+      sqlite3_result_double(ctx, d);
+    }
+  } else if (r.IsBigInt()) {
+    bool lossless = true;
+    int64_t i = r.As<Napi::BigInt>().Int64Value(&lossless);
+    if (!lossless) {
+      sqlite3_result_error(ctx, "BigInt value is too large to bind", -1);
+      return;
+    }
+    sqlite3_result_int64(ctx, (sqlite3_int64)i);
+  } else if (r.IsString()) {
+    std::string s = r.As<Napi::String>().Utf8Value();
+    sqlite3_result_text64(ctx, s.data(), (sqlite3_uint64)s.size(), SQLITE_TRANSIENT, SQLITE_UTF8);
+  } else if (r.IsTypedArray() || r.IsArrayBuffer() || r.IsDataView()) {
+    const void* data = nullptr;
+    size_t n = 0;
+    if (r.IsArrayBuffer()) {
+      auto ab = r.As<Napi::ArrayBuffer>();
+      data = ab.Data();
+      n = ab.ByteLength();
+    } else if (r.IsDataView()) {
+      auto dv = r.As<Napi::DataView>();
+      data = (const uint8_t*)dv.ArrayBuffer().Data() + dv.ByteOffset();
+      n = dv.ByteLength();
+    } else {
+      auto ta = r.As<Napi::TypedArray>();
+      data = (const uint8_t*)ta.ArrayBuffer().Data() + ta.ByteOffset();
+      n = ta.ByteLength();
+    }
+    sqlite3_result_blob64(ctx, data, (sqlite3_uint64)n, SQLITE_TRANSIENT);
+  } else {
+    sqlite3_result_error(ctx, "Returned JavaScript value cannot be converted to a SQLite value", -1);
+  }
+}
+
+void CallUserFunction(sqlite3_context* ctx, int argc, sqlite3_value** argv) {
+  auto* uf = static_cast<UserFunction*>(sqlite3_user_data(ctx));
+  Napi::Env env = uf->env;
+  Napi::HandleScope scope(env);
+  std::vector<napi_value> args;
+  args.reserve((size_t)argc);
+  for (int i = 0; i < argc; i++) args.push_back(ArgToNapi(env, argv[i], uf->bigIntArgs));
+  Napi::Value r = uf->fn.Call(env.Undefined(), args);
+  if (env.IsExceptionPending()) {
+    Napi::Error e = env.GetAndClearPendingException();
+    Napi::Value msg = e.Value().IsObject() ? e.Value().As<Napi::Object>().Get("message") : e.Value();
+    std::string m = msg.IsString() ? msg.As<Napi::String>().Utf8Value()
+                                   : std::string("JavaScript function threw");
+    sqlite3_result_error(ctx, m.c_str(), (int)m.size());
+    return;
+  }
+  ResultFromNapi(ctx, r);
+}
+
+void DestroyUserFunction(void* p) {
+  delete static_cast<UserFunction*>(p);
+}
+
+int CheckInterruptFlag(void* p) {
+  return __atomic_load_n(static_cast<int32_t*>(p), __ATOMIC_RELAXED) != 0;
+}
+
+}  // namespace
+
+// node:sqlite's function(name[, options], fn), also as createFunction(name, fn).
 Napi::Value Database::CreateFunction(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   if (!Handle()) { Napi::Error::New(env, "Database is closed").ThrowAsJavaScriptException(); return env.Undefined(); }
-  if (info.Length() < 2 || !info[0].IsString() || !info[1].IsFunction()) {
-    Napi::TypeError::New(env, "createFunction(name, fn)").ThrowAsJavaScriptException();
+  size_t iFn = info.Length() >= 3 ? 2 : 1;
+  if (info.Length() < 2 || !info[0].IsString() || !info[iFn].IsFunction()
+      || (iFn == 2 && !info[1].IsObject())) {
+    Napi::TypeError::New(env, "function(name[, options], fn)").ThrowAsJavaScriptException();
     return env.Undefined();
   }
-  // Storing a persistent JS function reference as user data and dispatching
-  // through a static trampoline is the standard node-addon-api pattern.
-  // For brevity the trampoline calls the JS fn and maps sqlite3_value args.
-  (void)info; // full implementation omitted for clarity — see README
+  std::string name = info[0].As<Napi::String>().Utf8Value();
+  Napi::Function fn = info[iFn].As<Napi::Function>();
+  bool deterministic = false, directOnly = false, varargs = false, bigInts = false;
+  if (iFn == 2) {
+    auto o = info[1].As<Napi::Object>();
+    auto flag = [&](const char* k) { return o.Has(k) && o.Get(k).ToBoolean().Value(); };
+    deterministic = flag("deterministic");
+    directOnly = flag("directOnly");
+    varargs = flag("varargs");
+    bigInts = flag("useBigIntArguments");
+  }
+  int nArg = varargs ? -1 : (int)fn.Get("length").As<Napi::Number>().Int32Value();
+  int flags = SQLITE_UTF8;
+  if (deterministic) flags |= SQLITE_DETERMINISTIC;
+  if (directOnly) flags |= SQLITE_DIRECTONLY;
+  auto* uf = new UserFunction{env, Napi::Persistent(fn), bigInts};
+  int rc = sqlite3_create_function_v2(Handle(), name.c_str(), nArg, flags, uf,
+                                      CallUserFunction, nullptr, nullptr, DestroyUserFunction);
+  if (rc != SQLITE_OK) {
+    SQLiteError(env, Handle(), rc, "function").ThrowAsJavaScriptException();
+  }
+  return env.Undefined();
+}
+
+// setInterruptFlag(int32Array[, everyOps]): a statement stops with SQLITE_INTERRUPT
+// once element 0 is non-zero. The array may be shared with another thread, which
+// sets it with Atomics.store; the flag is read in C, so no JavaScript runs per check.
+// setInterruptFlag(null) removes it.
+Napi::Value Database::SetInterruptFlag(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (!Handle()) { Napi::Error::New(env, "Database is closed").ThrowAsJavaScriptException(); return env.Undefined(); }
+  if (info.Length() < 1 || info[0].IsNull() || info[0].IsUndefined()) {
+    sqlite3_progress_handler(Handle(), 0, nullptr, nullptr);
+    interruptFlag_.Reset();
+    return env.Undefined();
+  }
+  if (!info[0].IsTypedArray() || info[0].As<Napi::TypedArray>().TypedArrayType() != napi_int32_array) {
+    Napi::TypeError::New(env, "setInterruptFlag(Int32Array[, everyOps])").ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  auto ta = info[0].As<Napi::Int32Array>();
+  if (ta.ElementLength() < 1) {
+    Napi::RangeError::New(env, "the flag array is empty").ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  int every = info.Length() >= 2 && info[1].IsNumber() ? info[1].As<Napi::Number>().Int32Value() : 1000;
+  if (every < 1) every = 1;
+  interruptFlag_ = Napi::Persistent(info[0].As<Napi::Object>());
+  sqlite3_progress_handler(Handle(), every, CheckInterruptFlag, ta.Data());
   return env.Undefined();
 }
 
@@ -423,6 +575,8 @@ Napi::Object Database::Init(Napi::Env env, Napi::Object exports) {
     InstanceMethod("open",           &Database::Open),
     InstanceMethod("location",       &Database::Location),
     InstanceMethod("createFunction", &Database::CreateFunction),
+    InstanceMethod("function",       &Database::CreateFunction),
+    InstanceMethod("setInterruptFlag", &Database::SetInterruptFlag),
     InstanceAccessor("isOpen",        &Database::IsOpenGetter,        nullptr),
     InstanceAccessor("inTransaction", &Database::IsTransactionGetter, nullptr),
     // Dolt version-control
